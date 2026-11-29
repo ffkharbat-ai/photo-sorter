@@ -11,7 +11,12 @@ export interface PhotoRecord {
   addedAt: number;
   categoryId: string;
   manual: boolean; // user chose the category, never overwrite
-  thumb: Blob;
+  // Thumbnail bytes are kept as a plain ArrayBuffer, not a Blob: iOS Safari can lose a Blob
+  // stored in IndexedDB when its record is saved again (for example after moving a photo).
+  thumbData?: ArrayBuffer;
+  thumbType?: string;
+  /** Old format, replaced by thumbData on first load. */
+  thumb?: Blob;
   text?: string; // words read from the photo (OCR)
   search?: string; // normalised copy of text, used for matching
   ocr?: boolean; // true once text reading has finished for this photo
@@ -40,6 +45,12 @@ function wrap<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
+/** Returns the thumbnail as a Blob, or null if it was lost and the photo must be added again. */
+export function thumbBlob(p: PhotoRecord): Blob | null {
+  if (!p.thumbData || p.thumbData.byteLength === 0) return null;
+  return new Blob([p.thumbData], { type: p.thumbType || "image/jpeg" });
+}
+
 export class Store {
   private constructor(private db: IDBDatabase) {}
 
@@ -49,8 +60,24 @@ export class Store {
 
   async getAll(): Promise<PhotoRecord[]> {
     const tx = this.db.transaction("photos");
-    const all = await wrap(tx.objectStore("photos").getAll() as IDBRequest<PhotoRecord[]>);
+    const raw = await wrap(tx.objectStore("photos").getAll() as IDBRequest<PhotoRecord[]>);
+    const all = await Promise.all(raw.map((p) => this.migrate(p)));
     return all.sort((a, b) => b.takenAt - a.takenAt);
+  }
+
+  /** Converts a record saved with the old Blob thumbnail to the ArrayBuffer format. */
+  private async migrate(p: PhotoRecord): Promise<PhotoRecord> {
+    if (!p.thumb) return p;
+    const { thumb, ...rest } = p;
+    let migrated: PhotoRecord = rest;
+    try {
+      const data = await thumb.arrayBuffer();
+      if (data.byteLength > 0) migrated = { ...rest, thumbData: data, thumbType: thumb.type || "image/jpeg" };
+    } catch {
+      // The old Blob was lost; the photo shows a placeholder until it is added again.
+    }
+    await this.put(migrated);
+    return migrated;
   }
 
   async has(id: string): Promise<boolean> {
@@ -60,7 +87,8 @@ export class Store {
 
   async get(id: string): Promise<PhotoRecord | undefined> {
     const tx = this.db.transaction("photos");
-    return wrap(tx.objectStore("photos").get(id) as IDBRequest<PhotoRecord | undefined>);
+    const rec = await wrap(tx.objectStore("photos").get(id) as IDBRequest<PhotoRecord | undefined>);
+    return rec ? this.migrate(rec) : undefined;
   }
 
   async put(p: PhotoRecord): Promise<void> {

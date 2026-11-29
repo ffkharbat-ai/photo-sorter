@@ -1,6 +1,6 @@
 import "./style.css";
 import { UNSORTED_ID, addCategory, makeCategoryId, validateCategoryName, type Category } from "./categories";
-import { Store, type PhotoRecord } from "./db";
+import { Store, thumbBlob, type PhotoRecord } from "./db";
 import { importFiles, type Control } from "./importer";
 import { matches } from "./textsearch";
 
@@ -97,10 +97,17 @@ function render(): void {
     );
   }
   for (const p of shown) {
-    const url = URL.createObjectURL(p.thumb);
-    state.urls.push(url);
+    const blob = thumbBlob(p);
+    let face: HTMLElement;
+    if (blob) {
+      const url = URL.createObjectURL(blob);
+      state.urls.push(url);
+      face = el("img", { src: url, alt: p.name, loading: "lazy" });
+    } else {
+      face = el("span", { class: "lost" }, "Preview lost", el("br"), "add again to fix");
+    }
     const picked = state.selected.has(p.id);
-    const cell = el("button", { class: "cell" + (picked ? " picked" : "") }, el("img", { src: url, alt: p.name, loading: "lazy" }));
+    const cell = el("button", { class: "cell" + (picked ? " picked" : "") }, face);
     if (state.selecting) cell.append(el("span", { class: "tick" }, picked ? "✓" : ""));
     cell.onclick = () => {
       if (!state.selecting) return openDetail(p);
@@ -194,6 +201,7 @@ async function runImport(files: File[]): Promise<void> {
   state.control = null;
   const parts = [`Added ${res.added}`];
   if (res.skipped) parts.push(`${res.skipped} already there`);
+  if (res.repaired) parts.push(`repaired ${res.repaired} preview${res.repaired === 1 ? "" : "s"}`);
   if (res.failed) parts.push(`${res.failed} couldn't be added`);
   if (res.read) parts.push(`read text in ${res.read}`);
   if (res.unread) parts.push(`${res.unread} not searchable yet${res.stopped ? " (stopped)" : ""} — add them again to finish`);
@@ -226,11 +234,12 @@ function categoryChips(current: string | null, onPick: (cat: Category) => void):
 }
 
 function openDetail(p: PhotoRecord): void {
-  const url = URL.createObjectURL(p.thumb);
+  const blob = thumbBlob(p);
+  const url = blob ? URL.createObjectURL(blob) : null;
   const { dlg, close: baseClose } = modal();
   const close = () => {
     baseClose();
-    URL.revokeObjectURL(url);
+    if (url) URL.revokeObjectURL(url);
   };
   const remove = el("button", { class: "danger" }, "Remove from app");
   remove.onclick = async () => {
@@ -241,7 +250,7 @@ function openDetail(p: PhotoRecord): void {
   const done = el("button", { class: "close" }, "Done");
   done.onclick = close;
   dlg.append(
-    el("img", { src: url, alt: p.name }),
+    url ? el("img", { src: url, alt: p.name }) : el("p", { class: "note" }, "The preview was lost. Add this photo again from your library to fix it; its category and text are kept."),
     el("p", { class: "meta" }, `${p.name} · ${p.width}×${p.height}`),
     ...(p.text ? [el("h2", {}, "Text in photo"), el("pre", { class: "ocr-text", dir: "auto" }, p.text)] : []),
     el("h2", {}, "Move to"),

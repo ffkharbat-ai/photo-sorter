@@ -59,3 +59,4 @@ h2 { font-size: 15px; margin: 12px 0 6px; }
 .search-row { padding: 8px 16px 0; }
 .search { width: 100%; flex: none; }
 .ocr-text { max-height: 18vh; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0; padding: 8px 10px; border-radius: 10px; background: var(--panel); font: 13px/1.4 inherit; }
+.lost { display: grid; place-items: center; height: 100%; padding: 4px; text-align: center; font-size: 11px; color: var(--muted); }
