@@ -1,5 +1,5 @@
 import "./style.css";
-import { type Category } from "./categories";
+import { UNSORTED_ID, addCategory, makeCategoryId, validateCategoryName, type Category } from "./categories";
 import { Store, type PhotoRecord } from "./db";
 import { importFiles } from "./importer";
 
@@ -12,9 +12,20 @@ interface State {
   urls: string[];
   busy: string | null;
   message: string | null;
+  selecting: boolean;
+  selected: Set<string>;
 }
 
-const state: State = { photos: [], categories: [], active: ALL, urls: [], busy: null, message: null };
+const state: State = {
+  photos: [],
+  categories: [],
+  active: ALL,
+  urls: [],
+  busy: null,
+  message: null,
+  selecting: false,
+  selected: new Set(),
+};
 let store: Store;
 
 const app = document.getElementById("app")!;
@@ -38,6 +49,11 @@ function counts(): Map<string, number> {
   return m;
 }
 
+function exitSelect(): void {
+  state.selecting = false;
+  state.selected.clear();
+}
+
 function render(): void {
   state.urls.forEach((u) => URL.revokeObjectURL(u));
   state.urls = [];
@@ -54,6 +70,9 @@ function render(): void {
   };
   addTab(ALL, "All", state.photos.length);
   for (const cat of state.categories) addTab(cat.id, `${cat.emoji} ${cat.name}`, c.get(cat.id) ?? 0);
+  const plus = el("button", { class: "tab plus", ariaLabel: "Add category" }, "＋ New");
+  plus.onclick = () => openCategoryForm();
+  tabs.append(plus);
 
   const shown = state.active === ALL ? state.photos : state.photos.filter((p) => p.categoryId === state.active);
   const grid = el("main", { class: "grid" });
@@ -71,9 +90,15 @@ function render(): void {
   for (const p of shown) {
     const url = URL.createObjectURL(p.thumb);
     state.urls.push(url);
-    const img = el("img", { src: url, alt: p.name, loading: "lazy" });
-    const cell = el("button", { class: "cell" }, img);
-    cell.onclick = () => openDetail(p);
+    const picked = state.selected.has(p.id);
+    const cell = el("button", { class: "cell" + (picked ? " picked" : "") }, el("img", { src: url, alt: p.name, loading: "lazy" }));
+    if (state.selecting) cell.append(el("span", { class: "tick" }, picked ? "✓" : ""));
+    cell.onclick = () => {
+      if (!state.selecting) return openDetail(p);
+      if (picked) state.selected.delete(p.id);
+      else state.selected.add(p.id);
+      render();
+    };
     grid.append(cell);
   }
 
@@ -83,13 +108,43 @@ function render(): void {
     input.value = "";
     if (files.length) await runImport(files);
   };
-  const add = el("button", { class: "fab", disabled: !!state.busy }, state.busy ?? "＋ Add photos");
-  add.onclick = () => input.click();
 
-  const header = el("header", {}, el("h1", {}, "Photo Sorter"), el("p", { class: "sub" }, "Everything stays on your device."));
+  const selectBtn = el("button", { class: "link" }, state.selecting ? "Cancel" : "Select");
+  selectBtn.onclick = () => {
+    if (state.selecting) exitSelect();
+    else state.selecting = true;
+    render();
+  };
+  const manageBtn = el("button", { class: "link" }, "Categories");
+  manageBtn.onclick = openManage;
+  const header = el(
+    "header",
+    {},
+    el("div", { class: "title-row" }, el("h1", {}, "Photo Sorter"), el("div", { class: "actions" }, manageBtn, selectBtn)),
+    el("p", { class: "sub" }, "Everything stays on your device."),
+  );
+
   const children: Node[] = [header, tabs];
   if (state.message) children.push(el("div", { class: "toast" }, state.message));
-  children.push(grid, input, add);
+  children.push(grid, input);
+
+  if (state.selecting) {
+    const n = state.selected.size;
+    const all = el("button", { class: "link" }, "Select all");
+    all.onclick = () => {
+      shown.forEach((p) => state.selected.add(p.id));
+      render();
+    };
+    const move = el("button", { class: "primary", disabled: n === 0 }, "Move to…");
+    move.onclick = openBulkMove;
+    const del = el("button", { class: "danger-btn", disabled: n === 0 }, "Remove");
+    del.onclick = confirmBulkRemove;
+    children.push(el("div", { class: "bar" }, el("span", { class: "count" }, `${n} selected`), all, move, del));
+  } else {
+    const add = el("button", { class: "fab", disabled: !!state.busy }, state.busy ?? "＋ Add photos");
+    add.onclick = () => input.click();
+    children.push(add);
+  }
   app.replaceChildren(...children);
 }
 
@@ -108,24 +163,37 @@ async function runImport(files: File[]): Promise<void> {
   await reload();
 }
 
-function openDetail(p: PhotoRecord): void {
-  const url = URL.createObjectURL(p.thumb);
+/** Opens a modal dialog; returns it plus a close function that cleans up. */
+function modal(): { dlg: HTMLDialogElement; close: () => void } {
   const dlg = el("dialog", { class: "detail" });
   const close = () => {
     dlg.close();
     dlg.remove();
-    URL.revokeObjectURL(url);
   };
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg) close();
+  });
+  document.body.append(dlg);
+  return { dlg, close };
+}
+
+function categoryChips(current: string | null, onPick: (cat: Category) => void): HTMLElement {
   const chips = el("div", { class: "chips" });
   for (const cat of state.categories) {
-    const chip = el("button", { class: "chip" + (p.categoryId === cat.id ? " active" : "") }, `${cat.emoji} ${cat.name}`);
-    chip.onclick = async () => {
-      await store.put({ ...p, categoryId: cat.id, manual: true });
-      close();
-      await reload();
-    };
+    const chip = el("button", { class: "chip" + (current === cat.id ? " active" : "") }, `${cat.emoji} ${cat.name}`);
+    chip.onclick = () => onPick(cat);
     chips.append(chip);
   }
+  return chips;
+}
+
+function openDetail(p: PhotoRecord): void {
+  const url = URL.createObjectURL(p.thumb);
+  const { dlg, close: baseClose } = modal();
+  const close = () => {
+    baseClose();
+    URL.revokeObjectURL(url);
+  };
   const remove = el("button", { class: "danger" }, "Remove from app");
   remove.onclick = async () => {
     await store.remove(p.id);
@@ -138,19 +206,153 @@ function openDetail(p: PhotoRecord): void {
     el("img", { src: url, alt: p.name }),
     el("p", { class: "meta" }, `${p.name} · ${p.width}×${p.height}`),
     el("h2", {}, "Move to"),
-    chips,
+    categoryChips(p.categoryId, async (cat) => {
+      await store.put({ ...p, categoryId: cat.id, manual: true });
+      close();
+      await reload();
+    }),
     remove,
+    el("p", { class: "note" }, "This only removes it from Photo Sorter. The photo stays in your Photos app."),
     done,
   );
-  dlg.addEventListener("click", (e) => {
-    if (e.target === dlg) close();
-  });
-  document.body.append(dlg);
+  dlg.showModal();
+}
+
+function openBulkMove(): void {
+  const { dlg, close } = modal();
+  const done = el("button", { class: "close" }, "Cancel");
+  done.onclick = close;
+  dlg.append(
+    el("h2", {}, `Move ${state.selected.size} photo${state.selected.size === 1 ? "" : "s"} to`),
+    categoryChips(null, async (cat) => {
+      const ids = new Set(state.selected);
+      for (const p of state.photos) if (ids.has(p.id)) await store.put({ ...p, categoryId: cat.id, manual: true });
+      close();
+      exitSelect();
+      state.message = `Moved ${ids.size} to ${cat.name}`;
+      await reload();
+    }),
+    done,
+  );
+  dlg.showModal();
+}
+
+function confirmBulkRemove(): void {
+  const n = state.selected.size;
+  const { dlg, close } = modal();
+  const yes = el("button", { class: "danger-btn wide" }, `Remove ${n} from app`);
+  yes.onclick = async () => {
+    const ids = [...state.selected];
+    for (const id of ids) await store.remove(id);
+    close();
+    exitSelect();
+    state.message = `Removed ${ids.length} from the app`;
+    await reload();
+  };
+  const no = el("button", { class: "close" }, "Cancel");
+  no.onclick = close;
+  dlg.append(
+    el("h2", {}, `Remove ${n} photo${n === 1 ? "" : "s"}?`),
+    el("p", { class: "note" }, "This only removes them from Photo Sorter. They stay in your Photos app, and you can add them again later."),
+    yes,
+    no,
+  );
+  dlg.showModal();
+}
+
+function openCategoryForm(editing?: Category): void {
+  const { dlg, close } = modal();
+  const name = el("input", { class: "text", value: editing?.name ?? "", placeholder: "e.g. Work, Recipes, Memes", maxLength: 30 });
+  const emoji = el("input", { class: "text emoji", value: editing?.emoji ?? "📁", maxLength: 4 });
+  const error = el("p", { class: "error" });
+  const save = el("button", { class: "primary wide" }, editing ? "Save" : "Add category");
+  const cancel = el("button", { class: "close" }, "Cancel");
+  cancel.onclick = close;
+  save.onclick = async () => {
+    const err = validateCategoryName(name.value, state.categories, editing?.id);
+    if (err) {
+      error.textContent = err;
+      return;
+    }
+    const cat: Category = {
+      id: editing?.id ?? makeCategoryId(name.value, state.categories),
+      name: name.value.trim(),
+      emoji: emoji.value.trim() || "📁",
+    };
+    state.categories = editing ? state.categories.map((c) => (c.id === cat.id ? cat : c)) : addCategory(state.categories, cat);
+    await store.saveCategories(state.categories);
+    if (!editing) state.active = cat.id;
+    close();
+    render();
+  };
+  dlg.append(
+    el("h2", {}, editing ? "Edit category" : "New category"),
+    el("div", { class: "form-row" }, emoji, name),
+    error,
+    save,
+    cancel,
+  );
+  dlg.showModal();
+  name.focus();
+}
+
+function openManage(): void {
+  const { dlg, close } = modal();
+  const list = el("div", { class: "manage" });
+  const c = counts();
+  for (const cat of state.categories) {
+    const row = el("div", { class: "manage-row" }, el("span", { class: "grow" }, `${cat.emoji} ${cat.name} `, el("span", { class: "n" }, String(c.get(cat.id) ?? 0))));
+    if (cat.id !== UNSORTED_ID) {
+      const edit = el("button", { class: "link" }, "Edit");
+      edit.onclick = () => {
+        close();
+        openCategoryForm(cat);
+      };
+      const del = el("button", { class: "link bad" }, "Delete");
+      del.onclick = () => {
+        close();
+        confirmDeleteCategory(cat, c.get(cat.id) ?? 0);
+      };
+      row.append(edit, del);
+    }
+    list.append(row);
+  }
+  const add = el("button", { class: "primary wide" }, "＋ New category");
+  add.onclick = () => {
+    close();
+    openCategoryForm();
+  };
+  const done = el("button", { class: "close" }, "Done");
+  done.onclick = close;
+  dlg.append(el("h2", {}, "Categories"), list, add, done);
+  dlg.showModal();
+}
+
+function confirmDeleteCategory(cat: Category, n: number): void {
+  const { dlg, close } = modal();
+  const yes = el("button", { class: "danger-btn wide" }, `Delete “${cat.name}”`);
+  yes.onclick = async () => {
+    if (n > 0) await store.reassign(cat.id, UNSORTED_ID);
+    state.categories = state.categories.filter((c) => c.id !== cat.id);
+    await store.saveCategories(state.categories);
+    close();
+    await reload();
+  };
+  const no = el("button", { class: "close" }, "Cancel");
+  no.onclick = close;
+  dlg.append(
+    el("h2", {}, `Delete “${cat.name}”?`),
+    el("p", { class: "note" }, n > 0 ? `Its ${n} photo${n === 1 ? "" : "s"} will move to Unsorted. No photos are deleted.` : "No photos are in it."),
+    yes,
+    no,
+  );
   dlg.showModal();
 }
 
 async function reload(): Promise<void> {
   state.photos = await store.getAll();
+  const live = new Set(state.photos.map((p) => p.id));
+  for (const id of state.selected) if (!live.has(id)) state.selected.delete(id);
   if (state.active !== ALL && !state.categories.some((c) => c.id === state.active)) state.active = ALL;
   render();
 }

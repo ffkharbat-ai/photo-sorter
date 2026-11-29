@@ -70,4 +70,15 @@ export class Store {
     const saved = await wrap(tx.objectStore("meta").get("categories") as IDBRequest<Category[] | undefined>);
     return saved ?? DEFAULT_CATEGORIES;
   }
+
+  async saveCategories(cats: Category[]): Promise<void> {
+    const tx = this.db.transaction("meta", "readwrite");
+    await wrap(tx.objectStore("meta").put(cats, "categories"));
+  }
+
+  /** Moves every photo from one category to another (used when a category is deleted). */
+  async reassign(fromId: string, toId: string): Promise<void> {
+    const moved = (await this.getAll()).filter((p) => p.categoryId === fromId);
+    for (const p of moved) await this.put({ ...p, categoryId: toId, manual: true });
+  }
 }
