@@ -1,5 +1,5 @@
 import { classify } from "./classify";
-import type { PhotoRecord, Store } from "./db";
+import { thumbBlob, type PhotoRecord, type Store } from "./db";
 import { fileHasCameraExif } from "./exif";
 import { decode } from "./image";
 import { readText } from "./ocr";
@@ -8,6 +8,7 @@ export interface ImportResult {
   added: number;
   skipped: number;
   failed: number;
+  repaired: number; // photos whose lost thumbnail was rebuilt
   read: number; // photos whose text was read
   unread: number; // photos still without searchable text (stopped early or OCR failed)
   stopped: boolean;
@@ -34,7 +35,7 @@ export async function importFiles(
   control: Control = { stop: false },
   reader: (f: Blob) => ReturnType<typeof readText> = readText,
 ): Promise<ImportResult> {
-  const result: ImportResult = { added: 0, skipped: 0, failed: 0, read: 0, unread: 0, stopped: false };
+  const result: ImportResult = { added: 0, skipped: 0, failed: 0, repaired: 0, read: 0, unread: 0, stopped: false };
   const needText: { id: string; file: File }[] = [];
 
   let done = 0;
@@ -43,7 +44,14 @@ export async function importFiles(
       const id = photoId(file);
       const existing = await store.get(id);
       if (existing) {
-        result.skipped++;
+        if (!thumbBlob(existing)) {
+          // The thumbnail was lost earlier; rebuild it and keep the category and text.
+          const decoded = await decode(file);
+          await store.put({ ...existing, thumbData: await decoded.thumb.arrayBuffer(), thumbType: decoded.thumb.type });
+          result.repaired++;
+        } else {
+          result.skipped++;
+        }
         if (!existing.ocr) needText.push({ id, file }); // adding again finishes unread photos
       } else {
         const [decoded, hasCameraExif] = await Promise.all([decode(file), fileHasCameraExif(file)]);
@@ -58,7 +66,8 @@ export async function importFiles(
           addedAt: Date.now(),
           categoryId: classify({ mimeType: file.type, width: decoded.width, height: decoded.height, hasCameraExif }),
           manual: false,
-          thumb: decoded.thumb,
+          thumbData: await decoded.thumb.arrayBuffer(),
+          thumbType: decoded.thumb.type,
         };
         await store.put(rec);
         result.added++;
