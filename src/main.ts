@@ -1,7 +1,8 @@
 import "./style.css";
 import { UNSORTED_ID, addCategory, makeCategoryId, validateCategoryName, type Category } from "./categories";
 import { Store, type PhotoRecord } from "./db";
-import { importFiles } from "./importer";
+import { importFiles, type Control } from "./importer";
+import { matches } from "./textsearch";
 
 const ALL = "all";
 
@@ -14,6 +15,8 @@ interface State {
   message: string | null;
   selecting: boolean;
   selected: Set<string>;
+  query: string;
+  control: Control | null; // set while text is being read, lets the user stop it
 }
 
 const state: State = {
@@ -25,6 +28,8 @@ const state: State = {
   message: null,
   selecting: false,
   selected: new Set(),
+  query: "",
+  control: null,
 };
 let store: Store;
 
@@ -74,7 +79,9 @@ function render(): void {
   plus.onclick = () => openCategoryForm();
   tabs.append(plus);
 
-  const shown = state.active === ALL ? state.photos : state.photos.filter((p) => p.categoryId === state.active);
+  const inCategory = state.active === ALL ? state.photos : state.photos.filter((p) => p.categoryId === state.active);
+  const shown = state.query.trim() ? inCategory.filter((p) => matches(p.search, state.query)) : inCategory;
+  const searching = state.query.trim().length > 0;
   const grid = el("main", { class: "grid" });
   if (shown.length === 0) {
     grid.append(
@@ -83,7 +90,9 @@ function render(): void {
         { class: "empty" },
         state.photos.length === 0
           ? "No photos yet. Tap “Add photos” and pick a batch from your library."
-          : "Nothing in this category yet.",
+          : searching
+            ? "No photos with that text. Photos added before text reading was available, or still being read, aren't searchable yet."
+            : "Nothing in this category yet.",
       ),
     );
   }
@@ -124,8 +133,18 @@ function render(): void {
     el("p", { class: "sub" }, "Everything stays on your device."),
   );
 
-  const children: Node[] = [header, tabs];
-  if (state.message) children.push(el("div", { class: "toast" }, state.message));
+  const search = el("input", { class: "text search", type: "search", placeholder: "Search text in photos (English / Arabic)", value: state.query });
+  search.oninput = () => {
+    state.query = search.value;
+    const pos = search.selectionStart;
+    render();
+    const again = app.querySelector<HTMLInputElement>("input.search");
+    again?.focus();
+    if (again && pos !== null) again.setSelectionRange(pos, pos);
+  };
+  const children: Node[] = [header, el("div", { class: "search-row" }, search), tabs];
+  if (searching) children.push(el("div", { class: "toast" }, `${shown.length} photo${shown.length === 1 ? "" : "s"} match`));
+  else if (state.message) children.push(el("div", { class: "toast" }, state.message));
   children.push(grid, input);
 
   if (state.selecting) {
@@ -141,8 +160,13 @@ function render(): void {
     del.onclick = confirmBulkRemove;
     children.push(el("div", { class: "bar" }, el("span", { class: "count" }, `${n} selected`), all, move, del));
   } else {
-    const add = el("button", { class: "fab", disabled: !!state.busy }, state.busy ?? "＋ Add photos");
-    add.onclick = () => input.click();
+    const add = el("button", { class: "fab", disabled: !!state.busy && !state.control }, state.busy ?? "＋ Add photos");
+    add.onclick = () => {
+      if (state.control) {
+        state.control.stop = true;
+        add.textContent = "Stopping…";
+      } else if (!state.busy) input.click();
+    };
     children.push(add);
   }
   app.replaceChildren(...children);
@@ -150,16 +174,30 @@ function render(): void {
 
 async function runImport(files: File[]): Promise<void> {
   state.message = null;
-  const res = await importFiles(files, store, (d, t) => {
-    state.busy = `Importing ${d}/${t}…`;
-    const fab = app.querySelector<HTMLButtonElement>(".fab");
-    if (fab) {
-      fab.textContent = state.busy;
-      fab.disabled = true;
-    }
-  });
+  const control: Control = { stop: false };
+  state.control = control;
+  const res = await importFiles(
+    files,
+    store,
+    (phase, d, t) => {
+      state.busy = phase === "import" ? `Adding ${d}/${t}…` : control.stop ? "Stopping…" : `Reading text ${d}/${t} · tap to stop`;
+      const fab = app.querySelector<HTMLButtonElement>(".fab");
+      if (fab) {
+        fab.textContent = state.busy;
+        fab.disabled = phase === "import";
+      }
+      if (phase === "import" && d === t) void reload(); // show the new photos while text is read
+    },
+    control,
+  );
   state.busy = null;
-  state.message = `Added ${res.added}` + (res.skipped ? `, ${res.skipped} already there` : "") + (res.failed ? `, ${res.failed} couldn't be read` : "");
+  state.control = null;
+  const parts = [`Added ${res.added}`];
+  if (res.skipped) parts.push(`${res.skipped} already there`);
+  if (res.failed) parts.push(`${res.failed} couldn't be added`);
+  if (res.read) parts.push(`read text in ${res.read}`);
+  if (res.unread) parts.push(`${res.unread} not searchable yet${res.stopped ? " (stopped)" : ""} — add them again to finish`);
+  state.message = parts.join(", ");
   await reload();
 }
 
@@ -205,6 +243,7 @@ function openDetail(p: PhotoRecord): void {
   dlg.append(
     el("img", { src: url, alt: p.name }),
     el("p", { class: "meta" }, `${p.name} · ${p.width}×${p.height}`),
+    ...(p.text ? [el("h2", {}, "Text in photo"), el("pre", { class: "ocr-text", dir: "auto" }, p.text)] : []),
     el("h2", {}, "Move to"),
     categoryChips(p.categoryId, async (cat) => {
       await store.put({ ...p, categoryId: cat.id, manual: true });

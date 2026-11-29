@@ -12,6 +12,9 @@ export interface PhotoRecord {
   categoryId: string;
   manual: boolean; // user chose the category, never overwrite
   thumb: Blob;
+  text?: string; // words read from the photo (OCR)
+  search?: string; // normalised copy of text, used for matching
+  ocr?: boolean; // true once text reading has finished for this photo
 }
 
 const DB_NAME = "photo-sorter";
@@ -53,6 +56,11 @@ export class Store {
   async has(id: string): Promise<boolean> {
     const tx = this.db.transaction("photos");
     return (await wrap(tx.objectStore("photos").count(id))) > 0;
+  }
+
+  async get(id: string): Promise<PhotoRecord | undefined> {
+    const tx = this.db.transaction("photos");
+    return wrap(tx.objectStore("photos").get(id) as IDBRequest<PhotoRecord | undefined>);
   }
 
   async put(p: PhotoRecord): Promise<void> {
