@@ -5,7 +5,8 @@ A private, installable web app (PWA) that sorts photos into categories: screensh
 ## Status
 - **Milestone 0:** installable app shell, GitHub Pages deploy. Done.
 - **Milestone 1:** photo import, screenshot detection, category browser, manual re-categorising. Done.
-- Next: OCR search (M2), receipts/ads/food/pets detection (M3), editable categories and backup (M4), family face tagging (M5).
+- **Also done:** add, rename and delete categories; multi-select to move or remove photos.
+- Next: OCR search (M2), receipts/ads/food/pets detection (M3), backup (M4), family face tagging (M5).
 
 ## Use on iPhone
 1. Open the published Pages URL in Safari.
